@@ -1,0 +1,335 @@
+use regex::Regex;
+use std::collections::HashMap;
+
+#[derive(Debug)]
+pub struct Bib {
+    pub entry_type: String,
+    pub id: String,
+    pub tags: HashMap<String, String>,
+    /// Preserve original key order for pretty-printing
+    pub key_order: Vec<String>,
+}
+
+impl Bib {
+    /// Parse a raw BibTeX string and apply all post-processing fixes.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let mut bib = parse_bibtex(raw)?;
+        bib.postprocess();
+        Ok(bib)
+    }
+
+    fn postprocess(&mut self) {
+        // Strip underscores from citation key
+        self.id = self.id.replace('_', "");
+
+        // Fix pages field
+        if let Some(pages) = self.tags.get("pages") {
+            if pages == "n/a-n/a" {
+                self.tags.remove("pages");
+                self.key_order.retain(|k| k != "pages");
+            } else if !pages.contains("--") {
+                // Normalize any dash variant (en-dash U+2013, em-dash U+2014, ASCII hyphen)
+                // to the LaTeX double-hyphen convention.
+                let fixed = if pages.contains('\u{2013}') || pages.contains('\u{2014}') {
+                    pages.replace(['\u{2013}', '\u{2014}'], "--")
+                } else {
+                    pages.replace('-', "--")
+                };
+                self.tags.insert("pages".into(), fixed);
+            }
+        }
+
+        // URL-decode the url field
+        if let Some(url) = self.tags.get("url").cloned() {
+            let decoded = percent_decode(&url);
+            self.tags.insert("url".into(), decoded);
+        }
+
+        // Fix Greek math commands in title (insert missing $ delimiters)
+        if let Some(title) = self.tags.get("title").cloned() {
+            let fixed = insert_dollars(&title);
+            self.tags.insert("title".into(), fixed);
+        }
+
+        // Fix bioRxiv publisher: doi.org returns "openRxiv" but the correct citation
+        // per bioRxiv's own guidelines uses Cold Spring Harbor Laboratory + journal field.
+        if self.tags.get("publisher").map(|s| s.as_str()) == Some("openRxiv") {
+            self.tags.insert("publisher".into(), "Cold Spring Harbor Laboratory".into());
+            if !self.tags.contains_key("journal") {
+                let pos = self.key_order.iter().position(|k| k == "publisher").unwrap_or(self.key_order.len());
+                self.key_order.insert(pos, "journal".into());
+                self.tags.insert("journal".into(), "bioRxiv".into());
+            }
+        }
+    }
+
+    /// Format as a pretty-printed BibTeX string.
+    pub fn to_pretty_string(&self) -> String {
+        let mut result = format!("@{}{{{}", self.entry_type, self.id);
+
+        for key in &self.key_order {
+            if let Some(value) = self.tags.get(key) {
+                let encoded = encode_special_chars(value);
+                // month is printed without braces (bare value)
+                if key == "month" {
+                    result.push_str(&format!(",\n  {key} = {encoded}"));
+                } else {
+                    result.push_str(&format!(",\n  {key} = {{{encoded}}}"));
+                }
+            }
+        }
+
+        result.push_str("\n}");
+        result
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BibTeX parser
+// ---------------------------------------------------------------------------
+
+/// A minimal hand-written BibTeX parser covering the grammar from bibparser.
+/// Handles: @type{id, key={val}, key=bare, key={nested {braces}}, ...}
+fn parse_bibtex(input: &str) -> Result<Bib, String> {
+    let input = input.trim();
+
+    // Find '@'
+    let at = input.find('@').ok_or("Missing '@'")?;
+    let rest = &input[at + 1..];
+
+    // Entry type: everything up to '{'
+    let brace = rest.find('{').ok_or("Missing '{' after entry type")?;
+    let entry_type = rest[..brace].trim().to_string();
+    let rest = &rest[brace + 1..];
+
+    // Citation key: everything up to the first ','
+    let comma = rest.find(',').ok_or("Missing ',' after citation key")?;
+    let id = rest[..comma].trim().to_string();
+    let rest = &rest[comma + 1..];
+
+    // Parse key=value pairs
+    let mut tags: HashMap<String, String> = HashMap::new();
+    let mut key_order: Vec<String> = Vec::new();
+
+    let chars: Vec<char> = rest.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        // Skip whitespace and commas
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == ',') {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] == '}' {
+            break;
+        }
+
+        // Read key
+        let key_start = i;
+        while i < chars.len() && chars[i] != '=' && chars[i] != '}' {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] == '}' {
+            break;
+        }
+        let key: String = chars[key_start..i]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_string();
+        i += 1; // skip '='
+
+        // Skip whitespace
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+
+        // Read value: either {braced} or bare (up to next comma or closing })
+        let value = if i < chars.len() && chars[i] == '{' {
+            i += 1; // skip opening '{'
+            read_braced(&chars, &mut i)?
+        } else {
+            read_bare(&chars, &mut i)
+        };
+
+        if !key.is_empty() {
+            key_order.push(key.clone());
+            tags.insert(key, value);
+        }
+    }
+
+    Ok(Bib {
+        entry_type,
+        id,
+        tags,
+        key_order,
+    })
+}
+
+/// Read the content of a brace-delimited value, tracking nested braces.
+/// `i` should point to the character after the opening brace.
+/// Returns the content with inner braces preserved.
+fn read_braced(chars: &[char], i: &mut usize) -> Result<String, String> {
+    let mut depth = 1usize;
+    let mut value = String::new();
+
+    while *i < chars.len() {
+        match chars[*i] {
+            '{' => {
+                depth += 1;
+                value.push('{');
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    *i += 1; // skip closing '}'
+                    return Ok(value);
+                }
+                value.push('}');
+            }
+            c => value.push(c),
+        }
+        *i += 1;
+    }
+    Err("Unterminated brace-delimited value".into())
+}
+
+/// Read a bare (unbraced) value up to the next ',' or closing '}'.
+fn read_bare(chars: &[char], i: &mut usize) -> String {
+    let mut value = String::new();
+    while *i < chars.len() && chars[*i] != ',' && chars[*i] != '}' {
+        value.push(chars[*i]);
+        *i += 1;
+    }
+    value.trim().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Post-processing helpers
+// ---------------------------------------------------------------------------
+
+/// Mirror of Bib.js insertDollars: wraps \varXxx with $ delimiters.
+fn insert_dollars(s: &str) -> String {
+    let re = Regex::new(r"(\{)(\\var[A-Z]?[a-z]*)(\})").unwrap();
+    re.replace_all(s, |caps: &regex::Captures| format!("{{${}$}}", &caps[2]))
+        .into_owned()
+}
+
+/// Mirror of Bib.js encodeSpecialChars.
+fn encode_special_chars(s: &str) -> String {
+    let table: &[(&str, &str)] = &[
+        ("à", r"\`a"),
+        ("ô", r"\^o"),
+        ("ê", r"\^e"),
+        ("â", r"\^a"),
+        ("®", r"{\textregistered}"),
+        ("ç", r"\c{c}"),
+        ("ö", r#"\"{o}"#),
+        ("ä", r#"\"{a}"#),
+        ("ü", r#"\"{u}"#),
+        ("Ö", r#"\"{O}"#),
+        ("Ä", r#"\"{A}"#),
+        ("Ü", r#"\"{U}"#),
+    ];
+    let mut result = s.to_string();
+    for (from, to) in table {
+        result = result.replace(from, to);
+    }
+    result
+}
+
+/// Simple percent-decoding (mirrors decodeURIComponent).
+fn percent_decode(s: &str) -> String {
+    let mut result = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            let byte = (hi << 4) | lo;
+            // Only decode single-byte ASCII-range characters to avoid mangling UTF-8
+            if byte < 0x80 {
+                result.push(byte as char);
+                i += 3;
+                continue;
+            }
+        }
+        result.push(bytes[i] as char);
+        i += 1;
+    }
+    result
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_simple_entry() {
+        let raw = r#"@article{author_2020,
+  title = {Hello World},
+  year = {2020}
+}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.entry_type, "article");
+        assert_eq!(bib.id, "author2020"); // underscore stripped
+        assert_eq!(bib.tags["title"], "Hello World");
+        assert_eq!(bib.tags["year"], "2020");
+    }
+
+    #[test]
+    fn fixes_pages_single_dash() {
+        let raw = r#"@article{a, pages = {10-20}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.tags["pages"], "10--20");
+    }
+
+    #[test]
+    fn removes_na_pages() {
+        let raw = r#"@article{a, pages = {n/a-n/a}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert!(!bib.tags.contains_key("pages"));
+    }
+
+    #[test]
+    fn insert_dollars_in_title() {
+        let input = "{\\varEpsilon}";
+        assert_eq!(insert_dollars(input), "{$\\varEpsilon$}");
+    }
+
+    #[test]
+    fn encodes_umlaut() {
+        assert_eq!(encode_special_chars("über"), r#"\"{u}ber"#);
+    }
+
+    #[test]
+    fn fixes_pages_en_dash() {
+        // doi.org returns an en-dash (U+2013) for some entries, e.g. 10.1016/0022-2836(70)90057-4
+        let raw = r#"@article{a, pages = {443–453}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.tags["pages"], "443--453");
+    }
+
+    #[test]
+    fn pretty_print_format() {
+        let raw = r#"@article{test_id, title = {A title}, year = {2021}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        let s = bib.to_pretty_string();
+        assert!(s.starts_with("@article{testid"));
+        assert!(s.contains("title = {A title}"));
+    }
+}

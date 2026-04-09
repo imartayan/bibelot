@@ -1,0 +1,162 @@
+use regex::Regex;
+use std::sync::OnceLock;
+
+pub enum IdType {
+    Doi(String),
+    BiorxivDoi(String),
+    Pmid(String),
+    PmcId(String),
+    ArxivId(String),
+}
+
+fn doi_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/)?10\..+/.+$").unwrap())
+}
+
+fn biorxiv_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^https?://www\.biorxiv\.org/content/(10\.[^v\s]+?)(v\d+)?$").unwrap()
+    })
+}
+
+fn arxiv_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(arxiv:)?\d+\.\d+(v\d+)?$").unwrap())
+}
+
+pub fn detect(raw: &str) -> Option<IdType> {
+    let s = raw.trim().replace(' ', "");
+
+    if let Some(caps) = biorxiv_re().captures(&s) {
+        return Some(IdType::BiorxivDoi(caps[1].to_string()));
+    }
+
+    if doi_re().is_match(&s) {
+        let doi = if s.to_lowercase().starts_with("doi:") {
+            s[4..].to_string()
+        } else if let Some(pos) = s.to_lowercase().find("doi.org/") {
+            s[pos + 8..].to_string()
+        } else {
+            s
+        };
+        return Some(IdType::Doi(doi));
+    }
+
+    if s.starts_with("PMC") && s[3..].chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Some(IdType::PmcId(s));
+    }
+
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        return Some(IdType::Pmid(s));
+    }
+
+    // arxiv.org/abs/ URL
+    if let Some(pos) = s.to_lowercase().find("arxiv.org/abs/") {
+        return Some(IdType::ArxivId(
+            s[pos + "arxiv.org/abs/".len()..].to_string(),
+        ));
+    }
+
+    if arxiv_re().is_match(&s) {
+        let id = if s.to_lowercase().starts_with("arxiv:") {
+            s[6..].to_string()
+        } else {
+            s
+        };
+        return Some(IdType::ArxivId(id));
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_bare_doi() {
+        assert!(
+            matches!(detect("10.1126/science.abj6987"), Some(IdType::Doi(s)) if s == "10.1126/science.abj6987")
+        );
+    }
+
+    #[test]
+    fn detects_doi_with_prefix() {
+        assert!(
+            matches!(detect("doi:10.1126/science.abj6987"), Some(IdType::Doi(s)) if s == "10.1126/science.abj6987")
+        );
+    }
+
+    #[test]
+    fn detects_doi_with_url() {
+        assert!(
+            matches!(detect("https://doi.org/10.1126/science.abj6987"), Some(IdType::Doi(s)) if s == "10.1126/science.abj6987")
+        );
+    }
+
+    #[test]
+    fn detects_pmid() {
+        assert!(matches!(detect("12345678"), Some(IdType::Pmid(s)) if s == "12345678"));
+    }
+
+    #[test]
+    fn detects_pmc() {
+        assert!(matches!(detect("PMC1234567"), Some(IdType::PmcId(s)) if s == "PMC1234567"));
+    }
+
+    #[test]
+    fn detects_arxiv() {
+        assert!(matches!(detect("2409.05210"), Some(IdType::ArxivId(s)) if s == "2409.05210"));
+    }
+
+    #[test]
+    fn detects_arxiv_with_prefix() {
+        assert!(
+            matches!(detect("arxiv:2409.05210"), Some(IdType::ArxivId(s)) if s == "2409.05210")
+        );
+    }
+
+    #[test]
+    fn detects_arxiv_with_version() {
+        assert!(matches!(detect("2409.05210v2"), Some(IdType::ArxivId(s)) if s == "2409.05210v2"));
+    }
+
+    #[test]
+    fn detects_biorxiv_url_with_version() {
+        assert!(matches!(
+            detect("https://www.biorxiv.org/content/10.1101/2025.01.27.634998v2"),
+            Some(IdType::BiorxivDoi(s)) if s == "10.1101/2025.01.27.634998"
+        ));
+    }
+
+    #[test]
+    fn detects_biorxiv_url_without_version() {
+        assert!(matches!(
+            detect("https://www.biorxiv.org/content/10.1101/2025.01.27.634998"),
+            Some(IdType::BiorxivDoi(s)) if s == "10.1101/2025.01.27.634998"
+        ));
+    }
+
+    #[test]
+    fn detects_arxiv_url() {
+        assert!(matches!(
+            detect("https://arxiv.org/abs/2409.05210"),
+            Some(IdType::ArxivId(s)) if s == "2409.05210"
+        ));
+    }
+
+    #[test]
+    fn detects_arxiv_url_with_version() {
+        assert!(matches!(
+            detect("https://arxiv.org/abs/2409.05210v2"),
+            Some(IdType::ArxivId(s)) if s == "2409.05210v2"
+        ));
+    }
+
+    #[test]
+    fn returns_none_for_garbage() {
+        assert!(detect("not-an-id").is_none());
+    }
+}

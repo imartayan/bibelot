@@ -1,0 +1,212 @@
+pub mod bib;
+mod detect;
+
+use detect::{IdType, detect};
+
+// ---------------------------------------------------------------------------
+// Error
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub enum Error {
+    UnrecognizedId(String),
+    Http(u16),
+    Network(String),
+    NotFound,
+    Parse { message: String, raw: String },
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::UnrecognizedId(id) => write!(
+                f,
+                "unrecognized identifier {id:?}. Must be a DOI, PMID, PMC ID, arXiv ID, or bioRxiv URL"
+            ),
+            Error::Http(code) => write!(f, "HTTP error {code}"),
+            Error::Network(e) => write!(f, "Network error: {e}"),
+            Error::NotFound => write!(f, "Not found"),
+            Error::Parse { message, raw } => {
+                write!(f, "failed to parse BibTeX: {message}\nRaw response:\n{raw}")
+            }
+        }
+    }
+}
+
+impl From<ureq::Error> for Error {
+    fn from(e: ureq::Error) -> Self {
+        match e {
+            ureq::Error::StatusCode(code) => Error::Http(code),
+            other => Error::Network(other.to_string()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+/// Resolve a raw identifier string to a formatted BibTeX entry.
+pub fn lookup(raw_id: &str) -> Result<String, Error> {
+    let raw_bib = resolve(raw_id)?;
+    bib::Bib::parse(&raw_bib)
+        .map(|b| b.to_pretty_string())
+        .map_err(|message| Error::Parse {
+            message,
+            raw: raw_bib,
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Routing + HTTP fetching
+// ---------------------------------------------------------------------------
+
+fn resolve(raw_id: &str) -> Result<String, Error> {
+    match detect(raw_id).ok_or_else(|| Error::UnrecognizedId(raw_id.to_string()))? {
+        IdType::Doi(doi) => fetch_bib(&doi),
+        IdType::BiorxivDoi(doi) => {
+            let resolved = biorxiv_to_published(&doi);
+            if let Some(ref journal_doi) = resolved {
+                eprintln!("Note: redirected to published version ({journal_doi})");
+            }
+            fetch_bib(resolved.as_deref().unwrap_or(&doi))
+        }
+        IdType::Pmid(pmid) => fetch_bib(&pmid_to_doi(&pmid)?),
+        IdType::PmcId(pmc) => fetch_bib(&pmid_to_doi(&pmc)?),
+        IdType::ArxivId(arxiv_id) => resolve_arxiv(&arxiv_id),
+    }
+}
+
+fn fetch_bib(doi: &str) -> Result<String, Error> {
+    ureq::get(&format!("https://doi.org/{doi}"))
+        .header("Accept", "application/x-bibtex; charset=utf-8")
+        .call()?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| Error::Network(e.to_string()))
+}
+
+fn pmid_to_doi(pmid: &str) -> Result<String, Error> {
+    let text = ureq::get(&format!(
+        "https://www.pubmedcentral.nih.gov/utils/idconv/v1.0/?format=json&ids={pmid}"
+    ))
+    .call()?
+    .body_mut()
+    .read_to_string()
+    .map_err(|e| Error::Network(e.to_string()))?;
+
+    let body: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| Error::Network(e.to_string()))?;
+
+    body["records"][0]["doi"]
+        .as_str()
+        .map(|s| s.to_string())
+        .ok_or(Error::NotFound)
+}
+
+/// Check the bioRxiv API for a published journal DOI.
+/// Returns `None` if the paper has not yet been published or the lookup fails.
+fn biorxiv_to_published(biorxiv_doi: &str) -> Option<String> {
+    let url = format!("https://api.biorxiv.org/details/biorxiv/{biorxiv_doi}/na/json");
+    let text = ureq::get(&url)
+        .call()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    let body: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let published = body["collection"][0]["published"].as_str()?;
+    if published == "NA" {
+        None
+    } else {
+        Some(published.to_string())
+    }
+}
+
+fn resolve_arxiv(arxiv_id: &str) -> Result<String, Error> {
+    let xml = ureq::get(&format!(
+        "https://export.arxiv.org/api/query?id_list={arxiv_id}"
+    ))
+    .call()?
+    .body_mut()
+    .read_to_string()
+    .map_err(|e| Error::Network(e.to_string()))?;
+
+    // If the paper has a registered journal DOI, use it for authoritative BibTeX.
+    if let Some(doi) = xml_text(&xml, "arxiv:doi") {
+        let doi = doi.trim();
+        eprintln!("Note: redirected to published version ({doi})");
+        return fetch_bib(doi);
+    }
+
+    // Fallback: build a @misc entry from the arXiv feed metadata.
+    bib_from_arxiv_feed(&xml, arxiv_id)
+}
+
+/// Extract the text content of the first occurrence of `<tag>…</tag>`.
+fn xml_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(open.as_str())? + open.len();
+    let end = xml[start..].find(close.as_str())?;
+    Some(&xml[start..start + end])
+}
+
+fn bib_from_arxiv_feed(xml: &str, arxiv_id: &str) -> Result<String, Error> {
+    let entry_start = xml.find("<entry>").ok_or(Error::NotFound)? + "<entry>".len();
+    let entry_end = xml[entry_start..].find("</entry>").ok_or(Error::NotFound)?;
+    let entry = &xml[entry_start..entry_start + entry_end];
+
+    let title = xml_text(entry, "title")
+        .ok_or(Error::NotFound)?
+        .trim()
+        .to_string();
+
+    let mut authors: Vec<String> = Vec::new();
+    let mut rest = entry;
+    while let Some(pos) = rest.find("<name>") {
+        rest = &rest[pos + "<name>".len()..];
+        if let Some(end) = rest.find("</name>") {
+            authors.push(rest[..end].trim().to_string());
+            rest = &rest[end + "</name>".len()..];
+        }
+    }
+    if authors.is_empty() {
+        return Err(Error::NotFound);
+    }
+
+    let year = xml_text(entry, "published")
+        .and_then(|s| s.get(..4))
+        .unwrap_or("????");
+
+    let primary_class = xml.find("arxiv:primary_category").and_then(|pos| {
+        let s = &xml[pos..];
+        let t = s.find("term=\"")? + "term=\"".len();
+        let e = s[t..].find('"')?;
+        Some(s[t..t + e].to_string())
+    });
+
+    let key = authors
+        .first()
+        .and_then(|name| name.split_whitespace().last())
+        .unwrap_or("unknown")
+        .to_string()
+        + year;
+
+    // Strip version suffix (e.g. "2603.25417v2" → "2603.25417") for the DOI.
+    let bare_id = arxiv_id.split('v').next().unwrap_or(arxiv_id);
+    let arxiv_doi = format!("10.48550/arXiv.{bare_id}");
+
+    let mut bib = format!(
+        "@misc{{{key},\n  title = {{{title}}},\n  author = {{{}}},\n  year = {{{year}}},\n  eprint = {{{arxiv_id}}},\n  archivePrefix = {{arXiv}}",
+        authors.join(" and ")
+    );
+    if let Some(pc) = primary_class {
+        bib.push_str(&format!(",\n  primaryClass = {{{pc}}}"));
+    }
+    bib.push_str(&format!(
+        ",\n  DOI = {{{arxiv_doi}}},\n  url = {{https://arxiv.org/abs/{arxiv_id}}}\n}}"
+    ));
+
+    Ok(bib)
+}
