@@ -22,6 +22,22 @@ impl Bib {
         // Strip underscores from citation key
         self.id = self.id.replace('_', "");
 
+        // Replace Unicode whitespace
+        for value in self.tags.values_mut() {
+            if value.chars().any(|c| !c.is_ascii() && c.is_whitespace()) {
+                *value = value
+                    .chars()
+                    .map(|c| {
+                        if !c.is_ascii() && c.is_whitespace() {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+            }
+        }
+
         // Fix pages field
         if let Some(pages) = self.tags.get("pages") {
             if pages == "n/a-n/a" {
@@ -54,9 +70,14 @@ impl Bib {
         // Fix bioRxiv publisher: doi.org returns "openRxiv" but the correct citation
         // per bioRxiv's own guidelines uses Cold Spring Harbor Laboratory + journal field.
         if self.tags.get("publisher").map(|s| s.as_str()) == Some("openRxiv") {
-            self.tags.insert("publisher".into(), "Cold Spring Harbor Laboratory".into());
+            self.tags
+                .insert("publisher".into(), "Cold Spring Harbor Laboratory".into());
             if !self.tags.contains_key("journal") {
-                let pos = self.key_order.iter().position(|k| k == "publisher").unwrap_or(self.key_order.len());
+                let pos = self
+                    .key_order
+                    .iter()
+                    .position(|k| k == "publisher")
+                    .unwrap_or(self.key_order.len());
                 self.key_order.insert(pos, "journal".into());
                 self.tags.insert("journal".into(), "bioRxiv".into());
             }
@@ -322,6 +343,15 @@ mod tests {
         let raw = r#"@article{a, pages = {443–453}}"#;
         let bib = Bib::parse(raw).unwrap();
         assert_eq!(bib.tags["pages"], "443--453");
+    }
+
+    #[test]
+    fn normalizes_unicode_whitespace() {
+        // U+00A0 non-breaking space, U+2009 thin space
+        let raw = "@article{a, title = {Hello\u{00A0}World}, journal = {Nature\u{2009}Reviews}}";
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.tags["title"], "Hello World");
+        assert_eq!(bib.tags["journal"], "Nature Reviews");
     }
 
     #[test]
