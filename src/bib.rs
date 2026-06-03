@@ -22,27 +22,9 @@ impl Bib {
         // Strip underscores from citation key
         self.id = self.id.replace('_', "");
 
-        // Replace Unicode whitespace
+        // Strip HTML tags, collapse whitespace, and normalize Unicode dashes across all fields
         for value in self.tags.values_mut() {
-            if value.chars().any(|c| !c.is_ascii() && c.is_whitespace()) {
-                *value = value
-                    .chars()
-                    .map(|c| {
-                        if !c.is_ascii() && c.is_whitespace() {
-                            ' '
-                        } else {
-                            c
-                        }
-                    })
-                    .collect();
-            }
-        }
-
-        // Replace en-dash (U+2013) and em-dash (U+2014) with LaTeX -- across all fields
-        for value in self.tags.values_mut() {
-            if value.contains('\u{2013}') || value.contains('\u{2014}') {
-                *value = value.replace(['\u{2013}', '\u{2014}'], "--");
-            }
+            *value = clean_field(value);
         }
 
         // Fix pages field
@@ -71,7 +53,11 @@ impl Bib {
 
         // Normalize month to three-letter lowercase abbreviation (e.g. "January" → "jan")
         if let Some(month) = self.tags.get_mut("month") {
-            let trimmed = month.chars().take(3).map(|c| c.to_ascii_lowercase()).collect();
+            let trimmed = month
+                .chars()
+                .take(3)
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
             *month = trimmed;
         }
 
@@ -236,6 +222,22 @@ fn read_bare(chars: &[char], i: &mut usize) -> String {
 // Post-processing helpers
 // ---------------------------------------------------------------------------
 
+/// Strip HTML tags, collapse whitespace, and normalize Unicode dashes.
+fn clean_field(s: &str) -> String {
+    let no_tags = Regex::new(r"<[^>]*>").unwrap().replace_all(s, "");
+    let collapsed = Regex::new(r"\s+").unwrap().replace_all(&no_tags, " ");
+    // Remove spaces before a hyphen followed by a letter: "k -mer" → "k-mer".
+    // This repairs words split across inline HTML tags (e.g. <i>k</i>-mer).
+    let dehyphen = Regex::new(r" -([A-Za-z])")
+        .unwrap()
+        .replace_all(&collapsed, "-$1");
+    // Replace en-dash (U+2013) and em-dash (U+2014) with LaTeX --.
+    dehyphen
+        .replace(['\u{2013}', '\u{2014}'], "--")
+        .trim()
+        .to_string()
+}
+
 /// Mirror of Bib.js insertDollars: wraps \varXxx with $ delimiters.
 fn insert_dollars(s: &str) -> String {
     let re = Regex::new(r"(\{)(\\var[A-Z]?[a-z]*)(\})").unwrap();
@@ -359,12 +361,17 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_unicode_whitespace() {
-        // U+00A0 non-breaking space, U+2009 thin space
+    fn normalizes_whitespace_and_strips_html() {
+        // Unicode whitespace (U+00A0, U+2009) collapsed
         let raw = "@article{a, title = {Hello\u{00A0}World}, journal = {Nature\u{2009}Reviews}}";
         let bib = Bib::parse(raw).unwrap();
         assert_eq!(bib.tags["title"], "Hello World");
         assert_eq!(bib.tags["journal"], "Nature Reviews");
+
+        // Newlines and HTML tags stripped
+        let raw2 = "@article{a, title = {A scalable\n  <i>k</i>\n  -mer index}}";
+        let bib2 = Bib::parse(raw2).unwrap();
+        assert_eq!(bib2.tags["title"], "A scalable k-mer index");
     }
 
     #[test]
