@@ -198,7 +198,7 @@ fn bib_from_arxiv_feed(xml: &str, arxiv_id: &str) -> Result<String, Error> {
     let arxiv_doi = format!("10.48550/arXiv.{bare_id}");
 
     let mut bib = format!(
-        "@misc{{{key},\n  title = {{{title}}},\n  author = {{{}}},\n  year = {{{year}}},\n  eprint = {{{arxiv_id}}},\n  archivePrefix = {{arXiv}}",
+        "@article{{{key},\n  title = {{{title}}},\n  author = {{{}}},\n  year = {{{year}}},\n  journal = {{arXiv}},\n  eprint = {{{arxiv_id}}},\n  archivePrefix = {{arXiv}}",
         authors.join(" and ")
     );
     if let Some(pc) = primary_class {

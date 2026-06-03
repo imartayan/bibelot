@@ -39,7 +39,7 @@ If so, it fetches the authoritative journal BibTeX instead of the preprint recor
 The same applies to arXiv: if the Atom feed contains an `<arxiv:doi>` element, the journal BibTeX is used.
 
 **arXiv fallback entry.**
-When an arXiv paper has no registered journal DOI, bibelot builds a `@misc` entry directly from the Atom feed (title, authors, year, primary category) and includes the canonical arXiv DOI (`10.48550/arXiv.XXXX.XXXXX`).
+When an arXiv paper has no registered journal DOI, bibelot builds a `@article` entry directly from the Atom feed (title, authors, year, primary category) and includes the canonical arXiv DOI (`10.48550/arXiv.XXXX.XXXXX`).
 
 **bioRxiv publisher fix.**
 doi.org returns `publisher = {openRxiv}` for bioRxiv preprints.
