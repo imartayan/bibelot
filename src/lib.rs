@@ -123,14 +123,31 @@ fn biorxiv_to_published(biorxiv_doi: &str) -> Option<String> {
     }
 }
 
+/// GET a URL, retrying up to 3 times with exponential backoff on HTTP 429.
+fn get_retrying(url: &str) -> Result<String, Error> {
+    let mut delay_secs = 1u64;
+    for attempt in 0..3 {
+        match ureq::get(url).call() {
+            Ok(mut resp) => {
+                return resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| Error::Network(e.to_string()));
+            }
+            Err(ureq::Error::StatusCode(429)) if attempt < 2 => {
+                eprintln!("Rate limited, retrying in {delay_secs}s…");
+                std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+                delay_secs *= 3;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::Http(429))
+}
+
 fn resolve_arxiv(arxiv_id: &str) -> Result<String, Error> {
-    let xml = ureq::get(&format!(
-        "https://export.arxiv.org/api/query?id_list={arxiv_id}"
-    ))
-    .call()?
-    .body_mut()
-    .read_to_string()
-    .map_err(|e| Error::Network(e.to_string()))?;
+    let url = format!("https://export.arxiv.org/api/query?id_list={arxiv_id}");
+    let xml = get_retrying(&url)?;
 
     // If the paper has a registered journal DOI, use it for authoritative BibTeX.
     if let Some(doi) = xml_text(&xml, "arxiv:doi") {
