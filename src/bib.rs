@@ -232,8 +232,10 @@ fn clean_field(s: &str) -> String {
         .unwrap()
         .replace_all(&collapsed, "-$1");
     // Replace en-dash (U+2013) and em-dash (U+2014) with LaTeX --.
+    // Replace right single quotation mark (U+2019) with ASCII apostrophe.
     dehyphen
         .replace(['\u{2013}', '\u{2014}'], "--")
+        .replace('\u{2019}', "'")
         .trim()
         .to_string()
 }
