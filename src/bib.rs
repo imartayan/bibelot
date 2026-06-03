@@ -67,6 +67,12 @@ impl Bib {
             self.tags.insert("title".into(), fixed);
         }
 
+        // Normalize month to three-letter lowercase abbreviation (e.g. "January" → "jan")
+        if let Some(month) = self.tags.get_mut("month") {
+            let trimmed = month.chars().take(3).map(|c| c.to_ascii_lowercase()).collect();
+            *month = trimmed;
+        }
+
         // Fix bioRxiv publisher: doi.org returns "openRxiv" but the correct citation
         // per bioRxiv's own guidelines uses Cold Spring Harbor Laboratory + journal field.
         if self.tags.get("publisher").map(|s| s.as_str()) == Some("openRxiv") {
@@ -352,6 +358,23 @@ mod tests {
         let bib = Bib::parse(raw).unwrap();
         assert_eq!(bib.tags["title"], "Hello World");
         assert_eq!(bib.tags["journal"], "Nature Reviews");
+    }
+
+    #[test]
+    fn normalizes_month() {
+        let raw = r#"@article{a, month = {January}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.tags["month"], "jan");
+
+        let raw2 = r#"@article{a, month = {mar}}"#;
+        let bib2 = Bib::parse(raw2).unwrap();
+        assert_eq!(bib2.tags["month"], "mar");
+
+        // Numeric months (1–12) must survive unchanged
+        let raw3 = r#"@article{a, month = {1}}"#;
+        assert_eq!(Bib::parse(raw3).unwrap().tags["month"], "1");
+        let raw4 = r#"@article{a, month = {12}}"#;
+        assert_eq!(Bib::parse(raw4).unwrap().tags["month"], "12");
     }
 
     #[test]
