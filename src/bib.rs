@@ -38,19 +38,21 @@ impl Bib {
             }
         }
 
+        // Replace en-dash (U+2013) and em-dash (U+2014) with LaTeX -- across all fields
+        for value in self.tags.values_mut() {
+            if value.contains('\u{2013}') || value.contains('\u{2014}') {
+                *value = value.replace(['\u{2013}', '\u{2014}'], "--");
+            }
+        }
+
         // Fix pages field
         if let Some(pages) = self.tags.get("pages") {
             if pages == "n/a-n/a" {
                 self.tags.remove("pages");
                 self.key_order.retain(|k| k != "pages");
             } else if !pages.contains("--") {
-                // Normalize any dash variant (en-dash U+2013, em-dash U+2014, ASCII hyphen)
-                // to the LaTeX double-hyphen convention.
-                let fixed = if pages.contains('\u{2013}') || pages.contains('\u{2014}') {
-                    pages.replace(['\u{2013}', '\u{2014}'], "--")
-                } else {
-                    pages.replace('-', "--")
-                };
+                // Normalize ASCII hyphen to LaTeX double-hyphen convention.
+                let fixed = pages.replace('-', "--");
                 self.tags.insert("pages".into(), fixed);
             }
         }
@@ -344,11 +346,16 @@ mod tests {
     }
 
     #[test]
-    fn fixes_pages_en_dash() {
-        // doi.org returns an en-dash (U+2013) for some entries, e.g. 10.1016/0022-2836(70)90057-4
+    fn fixes_en_dash_everywhere() {
+        // pages field
         let raw = r#"@article{a, pages = {443–453}}"#;
         let bib = Bib::parse(raw).unwrap();
         assert_eq!(bib.tags["pages"], "443--453");
+
+        // title field with em-dash (U+2014)
+        let raw2 = "@article{a, title = {Foo\u{2014}Bar}}";
+        let bib2 = Bib::parse(raw2).unwrap();
+        assert_eq!(bib2.tags["title"], "Foo--Bar");
     }
 
     #[test]
