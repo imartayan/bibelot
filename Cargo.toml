@@ -8,8 +8,8 @@ repository = "https://github.com/imartayan/bibelot"
 license = "MIT"
 
 [dependencies]
-arboard = { version = "3.6", default-features = false }
+arboard = { version = "3.7", default-features = false }
 clap = { version = "4.6", features = ["derive"] }
-ureq = { version = "3.3", features = ["json"] }
-regex = "1.12"
+ureq = { version = "3.6", features = ["json"] }
+regex = "1.13"
 serde_json = "1.0"

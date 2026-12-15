@@ -1,4 +1,4 @@
-use regex::Regex;
+use regex::regex;
 use std::collections::HashMap;
 
 #[derive(Debug)]
@@ -44,7 +44,7 @@ impl Bib {
         // URL-decode the url field, drop it if it only duplicates the DOI
         if let Some(url) = self.tags.get("url").cloned() {
             let has_doi = self.tags.contains_key("DOI") || self.tags.contains_key("doi");
-            if has_doi && is_doi_url(&url) {
+            if has_doi && regex!(r"^https?://(dx\.)?doi\.org/").is_match(&url) {
                 self.remove_tag("url");
             } else {
                 self.tags.insert("url".into(), percent_decode(&url));
@@ -58,7 +58,7 @@ impl Bib {
             self.tags.insert("title".into(), fixed);
         }
 
-        // Normalize month to three-letter lowercase abbreviation (e.g. "January" → "jan")
+        // Normalize month to three-letter lowercase abbreviation (e.g. "January" to "jan")
         if let Some(month) = self.tags.get_mut("month") {
             let trimmed = month
                 .chars()
@@ -236,13 +236,11 @@ fn read_bare(chars: &[char], i: &mut usize) -> String {
 
 /// Strip HTML tags, collapse whitespace, and normalize Unicode dashes.
 fn clean_field(s: &str) -> String {
-    let no_tags = Regex::new(r"<[^>]*>").unwrap().replace_all(s, "");
-    let collapsed = Regex::new(r"\s+").unwrap().replace_all(&no_tags, " ");
-    // Remove spaces before a hyphen followed by a letter: "k -mer" → "k-mer".
+    let no_tags = regex!(r"<[^>]*>").replace_all(s, "");
+    let collapsed = regex!(r"\s+").replace_all(&no_tags, " ");
+    // Remove spaces before a hyphen followed by a letter: "k -mer" to "k-mer".
     // This repairs words split across inline HTML tags (e.g. <i>k</i>-mer).
-    let dehyphen = Regex::new(r" -([A-Za-z])")
-        .unwrap()
-        .replace_all(&collapsed, "-$1");
+    let dehyphen = regex!(r" -([A-Za-z])").replace_all(&collapsed, "-$1");
     // Replace en-dash (U+2013) and em-dash (U+2014) with LaTeX --.
     // Replace right single quotation mark (U+2019) with ASCII apostrophe.
     dehyphen
@@ -259,16 +257,7 @@ fn clean_field(s: &str) -> String {
 
 /// Escape `&` for LaTeX, leaving already escaped `\&` untouched.
 fn escape_ampersand(s: &str) -> String {
-    Regex::new(r"\\?&")
-        .unwrap()
-        .replace_all(s, r"\&")
-        .into_owned()
-}
-
-fn is_doi_url(url: &str) -> bool {
-    Regex::new(r"^https?://(dx\.)?doi\.org/")
-        .unwrap()
-        .is_match(url)
+    regex!(r"\\?&").replace_all(s, r"\&").into_owned()
 }
 
 /// Brace words with an uppercase letter past the first character (e.g. "MinHash", "LSH")
@@ -293,8 +282,8 @@ fn protect_capitalized_words(title: &str) -> String {
 
 /// Mirror of Bib.js insertDollars: wraps \varXxx with $ delimiters.
 fn insert_dollars(s: &str) -> String {
-    let re = Regex::new(r"(\{)(\\var[A-Z]?[a-z]*)(\})").unwrap();
-    re.replace_all(s, |caps: &regex::Captures| format!("{{${}$}}", &caps[2]))
+    regex!(r"(\{)(\\var[A-Z]?[a-z]*)(\})")
+        .replace_all(s, |caps: &regex::Captures| format!("{{${}$}}", &caps[2]))
         .into_owned()
 }
 
@@ -437,7 +426,7 @@ mod tests {
         let bib2 = Bib::parse(raw2).unwrap();
         assert_eq!(bib2.tags["month"], "mar");
 
-        // Numeric months (1–12) must survive unchanged
+        // Numeric months (1-12) must survive unchanged
         let raw3 = r#"@article{a, month = {1}}"#;
         assert_eq!(Bib::parse(raw3).unwrap().tags["month"], "1");
         let raw4 = r#"@article{a, month = {12}}"#;

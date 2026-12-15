@@ -135,7 +135,7 @@ fn get_retrying(url: &str) -> Result<String, Error> {
                     .map_err(|e| Error::Network(e.to_string()));
             }
             Err(ureq::Error::StatusCode(429)) if attempt < 2 => {
-                eprintln!("Rate limited, retrying in {delay_secs}s…");
+                eprintln!("Rate limited, retrying in {delay_secs}s...");
                 std::thread::sleep(std::time::Duration::from_secs(delay_secs));
                 delay_secs *= 3;
             }
@@ -156,11 +156,11 @@ fn resolve_arxiv(arxiv_id: &str) -> Result<String, Error> {
         return fetch_bib(doi);
     }
 
-    // Fallback: build a @misc entry from the arXiv feed metadata.
+    // Fallback: build an @article entry from the arXiv feed metadata.
     bib_from_arxiv_feed(&xml, arxiv_id)
 }
 
-/// Extract the text content of the first occurrence of `<tag>…</tag>`.
+/// Extract the text content of the first occurrence of `<tag>...</tag>`.
 fn xml_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -210,7 +210,7 @@ fn bib_from_arxiv_feed(xml: &str, arxiv_id: &str) -> Result<String, Error> {
         .to_string()
         + year;
 
-    // Strip version suffix (e.g. "2603.25417v2" → "2603.25417") for the DOI.
+    // Strip version suffix (e.g. "2603.25417v2" to "2603.25417") for the DOI.
     let bare_id = arxiv_id.split('v').next().unwrap_or(arxiv_id);
     let arxiv_doi = format!("10.48550/arXiv.{bare_id}");
 

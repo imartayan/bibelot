@@ -1,5 +1,4 @@
-use regex::Regex;
-use std::sync::OnceLock;
+use regex::regex;
 
 pub enum IdType {
     Doi(String),
@@ -9,31 +8,18 @@ pub enum IdType {
     ArxivId(String),
 }
 
-fn doi_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/)?10\..+/.+$").unwrap())
-}
-
-fn biorxiv_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)^https?://www\.biorxiv\.org/content/(10\.[^v\s]+?)(v\d+)?$").unwrap()
-    })
-}
-
-fn arxiv_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(arxiv:)?\d+\.\d+(v\d+)?$").unwrap())
-}
-
 pub fn detect(raw: &str) -> Option<IdType> {
     let s = raw.trim().replace(' ', "");
 
-    if let Some(caps) = biorxiv_re().captures(&s) {
-        return Some(IdType::BiorxivDoi(caps[1].to_string()));
+    // bioRxiv URL or DOI, old (10.1101/123456) or dated (10.1101/2025.01.27.634998)
+    let biorxiv_re = regex!(
+        r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/|https?://www\.biorxiv\.org/content/)?(?<doi>10\.(1101|64898)/(\d{4}\.\d{2}\.\d{2}\.)?\d{6,})(v\d+)?$"
+    );
+    if let Some(caps) = biorxiv_re.captures(&s) {
+        return Some(IdType::BiorxivDoi(caps["doi"].to_string()));
     }
 
-    if doi_re().is_match(&s) {
+    if regex!(r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/)?10\..+/.+$").is_match(&s) {
         let doi = if s.to_lowercase().starts_with("doi:") {
             s[4..].to_string()
         } else if let Some(pos) = s.to_lowercase().find("doi.org/") {
@@ -48,7 +34,7 @@ pub fn detect(raw: &str) -> Option<IdType> {
         return Some(IdType::PmcId(s));
     }
 
-    if s.chars().all(|c| c.is_ascii_digit()) {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
         return Some(IdType::Pmid(s));
     }
 
@@ -59,7 +45,7 @@ pub fn detect(raw: &str) -> Option<IdType> {
         ));
     }
 
-    if arxiv_re().is_match(&s) {
+    if regex!(r"(?i)^(arxiv:)?\d+\.\d+(v\d+)?$").is_match(&s) {
         let id = if s.to_lowercase().starts_with("arxiv:") {
             s[6..].to_string()
         } else {
@@ -156,7 +142,30 @@ mod tests {
     }
 
     #[test]
+    fn detects_bare_biorxiv_doi() {
+        for id in [
+            "10.1101/2022.09.23.509258",
+            "doi:10.1101/2022.09.23.509258",
+            "https://doi.org/10.1101/2022.09.23.509258",
+        ] {
+            assert!(
+                matches!(detect(id), Some(IdType::BiorxivDoi(s)) if s == "10.1101/2022.09.23.509258")
+            );
+        }
+        assert!(matches!(
+            detect("10.1101/123456"),
+            Some(IdType::BiorxivDoi(_))
+        ));
+        // Other Cold Spring Harbor journals share the 10.1101 prefix
+        assert!(matches!(
+            detect("10.1101/gr.123456.111"),
+            Some(IdType::Doi(_))
+        ));
+    }
+
+    #[test]
     fn returns_none_for_garbage() {
         assert!(detect("not-an-id").is_none());
+        assert!(detect("").is_none());
     }
 }

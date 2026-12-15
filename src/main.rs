@@ -63,7 +63,9 @@ fn write_to_file(path: &std::path::Path, text: &str) {
             std::process::exit(1);
         }
     };
-    if let Err(e) = writeln!(file, "{text}") {
+    let is_empty = file.metadata().is_ok_and(|m| m.len() == 0);
+    let separator = if is_empty { "" } else { "\n" };
+    if let Err(e) = writeln!(file, "{separator}{text}") {
         eprintln!("Error: could not write to {}: {e}", path.display());
         std::process::exit(1);
     }
