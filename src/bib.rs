@@ -23,15 +23,17 @@ impl Bib {
         self.id = self.id.replace('_', "");
 
         // Strip HTML tags, collapse whitespace, and normalize Unicode dashes across all fields
-        for value in self.tags.values_mut() {
+        for (key, value) in self.tags.iter_mut() {
             *value = clean_field(value);
+            if !key.eq_ignore_ascii_case("url") && !key.eq_ignore_ascii_case("doi") {
+                *value = escape_ampersand(value);
+            }
         }
 
-        // Fix pages field
+        // Fix pages field, "1-1" is a placeholder for early-access articles
         if let Some(pages) = self.tags.get("pages") {
-            if pages == "n/a-n/a" {
-                self.tags.remove("pages");
-                self.key_order.retain(|k| k != "pages");
+            if pages == "n/a-n/a" || pages == "1-1" || pages == "1--1" {
+                self.remove_tag("pages");
             } else if !pages.contains("--") {
                 // Normalize ASCII hyphen to LaTeX double-hyphen convention.
                 let fixed = pages.replace('-', "--");
@@ -39,15 +41,20 @@ impl Bib {
             }
         }
 
-        // URL-decode the url field
+        // URL-decode the url field, drop it if it only duplicates the DOI
         if let Some(url) = self.tags.get("url").cloned() {
-            let decoded = percent_decode(&url);
-            self.tags.insert("url".into(), decoded);
+            let has_doi = self.tags.contains_key("DOI") || self.tags.contains_key("doi");
+            if has_doi && is_doi_url(&url) {
+                self.remove_tag("url");
+            } else {
+                self.tags.insert("url".into(), percent_decode(&url));
+            }
         }
 
-        // Fix Greek math commands in title (insert missing $ delimiters)
+        // Fix Greek math commands in title (insert missing $ delimiters),
+        // then protect acronyms and camel-case words from sentence-casing
         if let Some(title) = self.tags.get("title").cloned() {
-            let fixed = insert_dollars(&title);
+            let fixed = protect_capitalized_words(&insert_dollars(&title));
             self.tags.insert("title".into(), fixed);
         }
 
@@ -76,6 +83,11 @@ impl Bib {
                 self.tags.insert("journal".into(), "bioRxiv".into());
             }
         }
+    }
+
+    fn remove_tag(&mut self, key: &str) {
+        self.tags.remove(key);
+        self.key_order.retain(|k| k != key);
     }
 
     /// Format as a pretty-printed BibTeX string.
@@ -236,8 +248,47 @@ fn clean_field(s: &str) -> String {
     dehyphen
         .replace(['\u{2013}', '\u{2014}'], "--")
         .replace('\u{2019}', "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
         .trim()
         .to_string()
+}
+
+/// Escape `&` for LaTeX, leaving already escaped `\&` untouched.
+fn escape_ampersand(s: &str) -> String {
+    Regex::new(r"\\?&")
+        .unwrap()
+        .replace_all(s, r"\&")
+        .into_owned()
+}
+
+fn is_doi_url(url: &str) -> bool {
+    Regex::new(r"^https?://(dx\.)?doi\.org/")
+        .unwrap()
+        .is_match(url)
+}
+
+/// Brace words with an uppercase letter past the first character (e.g. "MinHash", "LSH")
+/// so that sentence-case styles keep their capitalization.
+fn protect_capitalized_words(title: &str) -> String {
+    title
+        .split(' ')
+        .map(|word| {
+            let has_inner_upper = word
+                .split('-')
+                .any(|part| part.chars().skip(1).any(|c| c.is_uppercase()));
+            let is_latex = word.contains(['{', '}', '\\', '$']);
+            if has_inner_upper && !is_latex {
+                format!("{{{word}}}")
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Mirror of Bib.js insertDollars: wraps \varXxx with $ delimiters.
@@ -391,6 +442,45 @@ mod tests {
         assert_eq!(Bib::parse(raw3).unwrap().tags["month"], "1");
         let raw4 = r#"@article{a, month = {12}}"#;
         assert_eq!(Bib::parse(raw4).unwrap().tags["month"], "12");
+    }
+
+    #[test]
+    fn drops_early_access_pages() {
+        let raw = r#"@article{a, pages = {1-1}, year = {2026}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert!(!bib.tags.contains_key("pages"));
+        assert!(!bib.key_order.contains(&"pages".to_string()));
+    }
+
+    #[test]
+    fn drops_url_duplicating_doi() {
+        let raw = r#"@article{a, url = {http://dx.doi.org/10.1/x}, DOI = {10.1/x}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert!(!bib.tags.contains_key("url"));
+        assert!(!bib.to_pretty_string().contains("url"));
+
+        let raw2 = r#"@article{a, url = {https://arxiv.org/abs/1234.5678}, DOI = {10.48550/arXiv.1234.5678}}"#;
+        let bib2 = Bib::parse(raw2).unwrap();
+        assert_eq!(bib2.tags["url"], "https://arxiv.org/abs/1234.5678");
+    }
+
+    #[test]
+    fn decodes_html_entities_and_escapes_ampersand() {
+        let raw = r#"@article{a, journal = {Computers &amp; Security}, title = {R\&D &lt;3}, url = {https://x.org/?a=1&amp;b=2}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(bib.tags["journal"], r"Computers \& Security");
+        assert_eq!(bib.tags["title"], r"R\&D <3");
+        assert_eq!(bib.tags["url"], "https://x.org/?a=1&b=2");
+    }
+
+    #[test]
+    fn protects_capitalized_words_in_title() {
+        let raw = r#"@article{a, title = {Searching Web data using MinHash LSH: lncRNA--DNA and {\varEpsilon}}}"#;
+        let bib = Bib::parse(raw).unwrap();
+        assert_eq!(
+            bib.tags["title"],
+            "Searching Web data using {MinHash} {LSH:} {lncRNA--DNA} and {$\\varEpsilon$}"
+        );
     }
 
     #[test]
