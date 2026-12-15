@@ -141,16 +141,10 @@ fn crossref_year(doi: &str) -> Option<String> {
 }
 
 fn year_from_crossref(body: &serde_json::Value) -> Option<String> {
-    [
-        "issued",
-        "published-online",
-        "published-print",
-        "published",
-        "created",
-    ]
-    .iter()
-    .find_map(|field| body["message"][field]["date-parts"][0][0].as_u64())
-    .map(|year| year.to_string())
+    ["issued", "published-online", "published-print", "published"]
+        .iter()
+        .find_map(|field| body["message"][field]["date-parts"][0][0].as_u64())
+        .map(|year| year.to_string())
 }
 
 /// GET a URL, retrying up to 3 times with exponential backoff on HTTP 429.
@@ -269,6 +263,13 @@ mod tests {
         }});
         assert_eq!(year_from_crossref(&body).as_deref(), Some("2021"));
         assert_eq!(year_from_crossref(&serde_json::json!({})), None);
+
+        // The DOI registration date is not a publication year
+        let registered_only = serde_json::json!({"message": {
+            "issued": {"date-parts": [[null]]},
+            "created": {"date-parts": [[2024, 6, 11]]},
+        }});
+        assert_eq!(year_from_crossref(&registered_only), None);
     }
 
     #[test]
