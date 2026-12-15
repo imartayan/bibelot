@@ -49,12 +49,18 @@ impl From<ureq::Error> for Error {
 /// Resolve a raw identifier string to a formatted BibTeX entry.
 pub fn lookup(raw_id: &str) -> Result<String, Error> {
     let raw_bib = resolve(raw_id)?;
-    bib::Bib::parse(&raw_bib)
-        .map(|b| b.to_pretty_string())
-        .map_err(|message| Error::Parse {
-            message,
-            raw: raw_bib,
-        })
+    let mut bib = bib::Bib::parse(&raw_bib).map_err(|message| Error::Parse {
+        message,
+        raw: raw_bib,
+    })?;
+    if !bib.tags.contains_key("year")
+        && let Some(doi) = bib.tags.get("DOI").or(bib.tags.get("doi"))
+        && let Some(year) = crossref_year(doi)
+    {
+        bib.key_order.push("year".into());
+        bib.tags.insert("year".into(), year);
+    }
+    Ok(bib.to_pretty_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +127,30 @@ fn biorxiv_to_published(biorxiv_doi: &str) -> Option<String> {
     } else {
         Some(published.to_string())
     }
+}
+
+/// Publication year from Crossref, for entries where doi.org omits it.
+fn crossref_year(doi: &str) -> Option<String> {
+    let text = ureq::get(&format!("https://api.crossref.org/works/{doi}"))
+        .call()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    year_from_crossref(&serde_json::from_str(&text).ok()?)
+}
+
+fn year_from_crossref(body: &serde_json::Value) -> Option<String> {
+    [
+        "issued",
+        "published-online",
+        "published-print",
+        "published",
+        "created",
+    ]
+    .iter()
+    .find_map(|field| body["message"][field]["date-parts"][0][0].as_u64())
+    .map(|year| year.to_string())
 }
 
 /// GET a URL, retrying up to 3 times with exponential backoff on HTTP 429.
@@ -221,9 +251,32 @@ fn bib_from_arxiv_feed(xml: &str, arxiv_id: &str) -> Result<String, Error> {
     if let Some(pc) = primary_class {
         bib.push_str(&format!(",\n  primaryClass = {{{pc}}}"));
     }
-    bib.push_str(&format!(
-        ",\n  DOI = {{{arxiv_doi}}},\n  url = {{https://arxiv.org/abs/{arxiv_id}}}\n}}"
-    ));
+    bib.push_str(&format!(",\n  DOI = {{{arxiv_doi}}}\n}}"));
 
     Ok(bib)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn year_from_first_available_crossref_date() {
+        let body = serde_json::json!({"message": {
+            "issued": {"date-parts": [[null]]},
+            "published-print": {"date-parts": [[2021, 3]]},
+            "created": {"date-parts": [[2020, 11, 2]]},
+        }});
+        assert_eq!(year_from_crossref(&body).as_deref(), Some("2021"));
+        assert_eq!(year_from_crossref(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn arxiv_entry_has_doi_without_url() {
+        let xml = "<feed><entry><title>A title</title><published>2024-09-08T00:00:00Z</published>\
+            <author><name>Jane Doe</name></author></entry></feed>";
+        let bib = bib_from_arxiv_feed(xml, "2409.05210v2").unwrap();
+        assert!(bib.contains("DOI = {10.48550/arXiv.2409.05210}"));
+        assert!(!bib.contains("url"));
+    }
 }

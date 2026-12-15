@@ -266,12 +266,17 @@ fn protect_capitalized_words(title: &str) -> String {
     title
         .split(' ')
         .map(|word| {
-            let has_inner_upper = word
+            // Keep surrounding punctuation outside the braces: "(LSH):" to "({LSH}):"
+            let is_punct = |c: char| !c.is_alphanumeric();
+            let trimmed = word.trim_start_matches(is_punct);
+            let core = trimmed.trim_end_matches(is_punct);
+            let (lead, trail) = (&word[..word.len() - trimmed.len()], &trimmed[core.len()..]);
+            let has_inner_upper = core
                 .split('-')
                 .any(|part| part.chars().skip(1).any(|c| c.is_uppercase()));
             let is_latex = word.contains(['{', '}', '\\', '$']);
             if has_inner_upper && !is_latex {
-                format!("{{{word}}}")
+                format!("{lead}{{{core}}}{trail}")
             } else {
                 word.to_string()
             }
@@ -468,7 +473,15 @@ mod tests {
         let bib = Bib::parse(raw).unwrap();
         assert_eq!(
             bib.tags["title"],
-            "Searching Web data using {MinHash} {LSH:} {lncRNA--DNA} and {$\\varEpsilon$}"
+            "Searching Web data using {MinHash} {LSH}: {lncRNA--DNA} and {$\\varEpsilon$}"
+        );
+    }
+
+    #[test]
+    fn keeps_punctuation_outside_braces() {
+        assert_eq!(
+            protect_capitalized_words("sketching (LSH), \"MinHash\". k-mer"),
+            "sketching ({LSH}), \"{MinHash}\". k-mer"
         );
     }
 
