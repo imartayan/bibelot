@@ -21,7 +21,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::UnrecognizedId(id) => write!(
                 f,
-                "unrecognized identifier {id:?}. Must be a DOI, PMID, PMC ID, arXiv ID, or bioRxiv URL"
+                "unrecognized identifier {id:?}. Must be a DOI, PMID, PMC ID, arXiv ID, or bioRxiv/medRxiv URL"
             ),
             Error::Http(code) => write!(f, "HTTP error {code}"),
             Error::Network(e) => write!(f, "Network error: {e}"),
@@ -48,13 +48,16 @@ impl From<ureq::Error> for Error {
 
 /// Resolve a raw identifier string to a formatted BibTeX entry.
 pub fn lookup(raw_id: &str) -> Result<String, Error> {
-    let raw_bib = resolve(raw_id)?;
+    let (raw_bib, preprint_server) = resolve(raw_id)?;
     let mut bib = bib::Bib::parse(&raw_bib).map_err(|message| Error::Parse {
         message,
         raw: raw_bib,
     })?;
+    if let Some(server) = preprint_server {
+        bib.tags.insert("journal".into(), server.into());
+    }
     if !bib.tags.contains_key("year")
-        && let Some(doi) = bib.tags.get("DOI").or(bib.tags.get("doi"))
+        && let Some(doi) = bib.doi()
         && let Some(year) = crossref_year(doi)
     {
         bib.key_order.push("year".into());
@@ -67,20 +70,24 @@ pub fn lookup(raw_id: &str) -> Result<String, Error> {
 // Routing + HTTP fetching
 // ---------------------------------------------------------------------------
 
-fn resolve(raw_id: &str) -> Result<String, Error> {
-    match detect(raw_id).ok_or_else(|| Error::UnrecognizedId(raw_id.to_string()))? {
-        IdType::Doi(doi) => fetch_bib(&doi),
-        IdType::BiorxivDoi(doi) => {
-            let resolved = biorxiv_to_published(&doi);
-            if let Some(ref journal_doi) = resolved {
-                eprintln!("Note: redirected to published version ({journal_doi})");
-            }
-            fetch_bib(resolved.as_deref().unwrap_or(&doi))
-        }
-        IdType::Pmid(pmid) => fetch_bib(&pmid_to_doi(&pmid)?),
-        IdType::PmcId(pmc) => fetch_bib(&pmid_to_doi(&pmc)?),
-        IdType::ArxivId(arxiv_id) => resolve_arxiv(&arxiv_id),
-    }
+/// Returns the raw BibTeX and, for unpublished preprints, the name of the preprint server.
+fn resolve(raw_id: &str) -> Result<(String, Option<&'static str>), Error> {
+    Ok(
+        match detect(raw_id).ok_or_else(|| Error::UnrecognizedId(raw_id.to_string()))? {
+            IdType::Doi(doi) => (fetch_bib(&doi)?, None),
+            IdType::RxivDoi(doi) => match rxiv_details(&doi) {
+                Some((_, Some(journal_doi))) => {
+                    eprintln!("Note: redirected to published version ({journal_doi})");
+                    (fetch_bib(&journal_doi)?, None)
+                }
+                Some((server, None)) => (fetch_bib(&doi)?, Some(server)),
+                None => (fetch_bib(&doi)?, None),
+            },
+            IdType::Pmid(pmid) => (fetch_bib(&pmid_to_doi(&pmid)?)?, None),
+            IdType::PmcId(pmc) => (fetch_bib(&pmid_to_doi(&pmc)?)?, None),
+            IdType::ArxivId(arxiv_id) => (resolve_arxiv(&arxiv_id)?, None),
+        },
+    )
 }
 
 fn fetch_bib(doi: &str) -> Result<String, Error> {
@@ -110,23 +117,22 @@ fn pmid_to_doi(pmid: &str) -> Result<String, Error> {
         .ok_or(Error::NotFound)
 }
 
-/// Check the bioRxiv API for a published journal DOI.
-/// Returns `None` if the paper has not yet been published or the lookup fails.
-fn biorxiv_to_published(biorxiv_doi: &str) -> Option<String> {
-    let url = format!("https://api.biorxiv.org/details/biorxiv/{biorxiv_doi}/na/json");
-    let text = ureq::get(&url)
-        .call()
-        .ok()?
-        .body_mut()
-        .read_to_string()
-        .ok()?;
-    let body: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let published = body["collection"][0]["published"].as_str()?;
-    if published == "NA" {
-        None
-    } else {
-        Some(published.to_string())
-    }
+/// Find the preprint server hosting a 10.1101 DOI with the bioRxiv API, and its published DOI if any.
+/// Returns `None` if no server knows the DOI or the lookup fails.
+fn rxiv_details(doi: &str) -> Option<(&'static str, Option<String>)> {
+    ["bioRxiv", "medRxiv"].into_iter().find_map(|server| {
+        let server_path = server.to_lowercase();
+        let url = format!("https://api.biorxiv.org/details/{server_path}/{doi}/na/json");
+        let text = ureq::get(&url)
+            .call()
+            .ok()?
+            .body_mut()
+            .read_to_string()
+            .ok()?;
+        let body: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let published = body["collection"][0]["published"].as_str()?;
+        Some((server, (published != "NA").then(|| published.to_string())))
+    })
 }
 
 /// Publication year from Crossref, for entries where doi.org omits it.

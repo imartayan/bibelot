@@ -19,8 +19,13 @@ impl Bib {
     }
 
     fn postprocess(&mut self) {
-        // Strip underscores from citation key
-        self.id = self.id.replace('_', "");
+        // ASCII citation key, from the DOI suffix when doi.org has no author (e.g. "2026")
+        self.id = ascii_key(&self.id);
+        if !self.id.chars().any(|c| c.is_ascii_alphabetic())
+            && let Some(doi) = self.doi()
+        {
+            self.id = ascii_key(doi.split_once('/').map_or(doi, |(_, suffix)| suffix));
+        }
 
         // Strip HTML tags, collapse whitespace, and normalize Unicode dashes across all fields
         for (key, value) in self.tags.iter_mut() {
@@ -43,8 +48,7 @@ impl Bib {
 
         // URL-decode the url field, drop it if it only duplicates the DOI
         if let Some(url) = self.tags.get("url").cloned() {
-            let has_doi = self.tags.contains_key("DOI") || self.tags.contains_key("doi");
-            if has_doi && regex!(r"^https?://(dx\.)?doi\.org/").is_match(&url) {
+            if self.doi().is_some() && regex!(r"^https?://(dx\.)?doi\.org/").is_match(&url) {
                 self.remove_tag("url");
             } else {
                 self.tags.insert("url".into(), percent_decode(&url));
@@ -83,6 +87,13 @@ impl Bib {
                 self.tags.insert("journal".into(), "bioRxiv".into());
             }
         }
+    }
+
+    pub fn doi(&self) -> Option<&str> {
+        self.tags
+            .get("DOI")
+            .or(self.tags.get("doi"))
+            .map(String::as_str)
     }
 
     fn remove_tag(&mut self, key: &str) {
@@ -255,6 +266,28 @@ fn clean_field(s: &str) -> String {
         .to_string()
 }
 
+/// Fold common accented Latin letters to ASCII and drop other non-alphanumeric characters.
+fn ascii_key(s: &str) -> String {
+    const ACCENTED: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ";
+    const PLAIN: &str = "aaaaaaceeeeiiiinoooooouuuuyy";
+    s.chars()
+        .filter_map(|c| {
+            if c.is_ascii_alphanumeric() {
+                return Some(c);
+            }
+            let lower = c.to_lowercase().next()?;
+            let plain = PLAIN
+                .chars()
+                .nth(ACCENTED.chars().position(|a| a == lower)?)?;
+            Some(if c.is_uppercase() {
+                plain.to_ascii_uppercase()
+            } else {
+                plain
+            })
+        })
+        .collect()
+}
+
 /// Escape `&` for LaTeX, leaving already escaped `\&` untouched.
 fn escape_ampersand(s: &str) -> String {
     regex!(r"\\?&").replace_all(s, r"\&").into_owned()
@@ -367,6 +400,15 @@ mod tests {
         assert_eq!(bib.id, "author2020"); // underscore stripped
         assert_eq!(bib.tags["title"], "Hello World");
         assert_eq!(bib.tags["year"], "2020");
+    }
+
+    #[test]
+    fn makes_ascii_citation_keys() {
+        let raw = r#"@article{Müller_Çelik_2024, title = {A}}"#;
+        assert_eq!(Bib::parse(raw).unwrap().id, "MullerCelik2024");
+
+        let raw = r#"@article{2026, DOI = {10.1109/mpot.2026.3755891}}"#;
+        assert_eq!(Bib::parse(raw).unwrap().id, "mpot20263755891");
     }
 
     #[test]

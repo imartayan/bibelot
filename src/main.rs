@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// One or more DOIs, PMIDs, PMC IDs, arXiv IDs/URLs or bioRxiv URLs
+    /// One or more DOIs, PMIDs, PMC IDs, arXiv IDs/URLs or bioRxiv/medRxiv URLs
     #[arg(required = true)]
     ids: Vec<String>,
 

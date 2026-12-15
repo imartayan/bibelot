@@ -1,6 +1,6 @@
 # bibelot
 
-Fetch BibTeX entries from DOIs, PMIDs, PMC IDs, arXiv IDs and bioRxiv DOIs.
+Fetch BibTeX entries from DOIs, PMIDs, PMC IDs, arXiv IDs and bioRxiv/medRxiv DOIs.
 Adapted from [doi2bib](https://doi2bib.org).
 
 ```sh
@@ -21,7 +21,7 @@ cargo install -f --git https://github.com/imartayan/bibelot.git
 bibelot [OPTIONS] <IDS>...
 
 Arguments:
-  <IDS>...   One or more DOIs, PMIDs, PMC IDs, arXiv IDs/URLs or bioRxiv URLs
+  <IDS>...   One or more DOIs, PMIDs, PMC IDs, arXiv IDs/URLs or bioRxiv/medRxiv URLs
 
 Options:
   -c, --clipboard       Copy the output to the clipboard
@@ -34,7 +34,7 @@ Failed lookups are reported on stderr, the other entries are still printed, and 
 
 ## Differences with doi2bib
 
-Preprints are replaced by their published version when there is one: bibelot checks the [bioRxiv API](https://api.biorxiv.org) for bioRxiv DOIs and the `<arxiv:doi>` field of the arXiv feed.
+Preprints are replaced by their published version when there is one: bibelot checks the [bioRxiv API](https://api.biorxiv.org) for bioRxiv and medRxiv DOIs and the `<arxiv:doi>` field of the arXiv feed.
 arXiv papers without a journal DOI get an entry built from the arXiv feed, with the `10.48550/arXiv.*` DOI.
 
 The entries returned by doi.org are cleaned up:
@@ -43,4 +43,5 @@ The entries returned by doi.org are cleaned up:
 - words like `MinHash`, `LSH` or `lncRNA` are wrapped in braces to keep their case in sentence-case styles
 - HTML tags and entities are removed, `&` is escaped, dashes become `--`
 - months are written as `jan`, `feb`, etc.
-- bioRxiv entries use `publisher = {Cold Spring Harbor Laboratory}` and `journal = {bioRxiv}`, as recommended by bioRxiv
+- citation keys are ASCII, and entries without authors get a key from the DOI
+- bioRxiv and medRxiv entries use `publisher = {Cold Spring Harbor Laboratory}` and `journal = {bioRxiv}` or `{medRxiv}`, as recommended by bioRxiv

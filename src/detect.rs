@@ -2,7 +2,7 @@ use regex::regex;
 
 pub enum IdType {
     Doi(String),
-    BiorxivDoi(String),
+    RxivDoi(String),
     Pmid(String),
     PmcId(String),
     ArxivId(String),
@@ -11,12 +11,12 @@ pub enum IdType {
 pub fn detect(raw: &str) -> Option<IdType> {
     let s = raw.trim().replace(' ', "");
 
-    // bioRxiv URL or DOI, old (10.1101/123456) or dated (10.1101/2025.01.27.634998)
+    // bioRxiv/medRxiv URL or DOI, old (10.1101/123456) or dated (10.1101/2025.01.27.634998)
     let biorxiv_re = regex!(
-        r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/|https?://www\.biorxiv\.org/content/)?(?<doi>10\.(1101|64898)/(\d{4}\.\d{2}\.\d{2}\.)?\d{6,})(v\d+)?$"
+        r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/|https?://www\.(bio|med)rxiv\.org/content/)?(?<doi>10\.(1101|64898)/(\d{4}\.\d{2}\.\d{2}\.)?\d{6,})(v\d+)?$"
     );
     if let Some(caps) = biorxiv_re.captures(&s) {
-        return Some(IdType::BiorxivDoi(caps["doi"].to_string()));
+        return Some(IdType::RxivDoi(caps["doi"].to_string()));
     }
 
     if regex!(r"(?i)^(doi:|(https?://)?(dx\.)?doi\.org/)?10\..+/.+$").is_match(&s) {
@@ -113,7 +113,7 @@ mod tests {
     fn detects_biorxiv_url_with_version() {
         assert!(matches!(
             detect("https://www.biorxiv.org/content/10.1101/2025.01.27.634998v2"),
-            Some(IdType::BiorxivDoi(s)) if s == "10.1101/2025.01.27.634998"
+            Some(IdType::RxivDoi(s)) if s == "10.1101/2025.01.27.634998"
         ));
     }
 
@@ -121,7 +121,7 @@ mod tests {
     fn detects_biorxiv_url_without_version() {
         assert!(matches!(
             detect("https://www.biorxiv.org/content/10.1101/2025.01.27.634998"),
-            Some(IdType::BiorxivDoi(s)) if s == "10.1101/2025.01.27.634998"
+            Some(IdType::RxivDoi(s)) if s == "10.1101/2025.01.27.634998"
         ));
     }
 
@@ -142,6 +142,14 @@ mod tests {
     }
 
     #[test]
+    fn detects_medrxiv_url() {
+        assert!(matches!(
+            detect("https://www.medrxiv.org/content/10.1101/2020.03.04.20030395v1"),
+            Some(IdType::RxivDoi(s)) if s == "10.1101/2020.03.04.20030395"
+        ));
+    }
+
+    #[test]
     fn detects_bare_biorxiv_doi() {
         for id in [
             "10.1101/2022.09.23.509258",
@@ -149,13 +157,10 @@ mod tests {
             "https://doi.org/10.1101/2022.09.23.509258",
         ] {
             assert!(
-                matches!(detect(id), Some(IdType::BiorxivDoi(s)) if s == "10.1101/2022.09.23.509258")
+                matches!(detect(id), Some(IdType::RxivDoi(s)) if s == "10.1101/2022.09.23.509258")
             );
         }
-        assert!(matches!(
-            detect("10.1101/123456"),
-            Some(IdType::BiorxivDoi(_))
-        ));
+        assert!(matches!(detect("10.1101/123456"), Some(IdType::RxivDoi(_))));
         // Other Cold Spring Harbor journals share the 10.1101 prefix
         assert!(matches!(
             detect("10.1101/gr.123456.111"),
